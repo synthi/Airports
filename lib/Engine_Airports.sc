@@ -5,11 +5,8 @@
 Engine_Airports : CroneEngine {
     var <synth_proc, <synth_loopers, <synth_rev;
     var <buf1, <buf2, <buf3, <buf4;
-    var <dummy_buf;
 
-    var <amp_bus_l, <amp_bus_r, <pos_bus, <gr_bus;
     var <track_out_buses;
-    var <b_analysis;
 
     // Signal flow buses
     var <b_input_proc;      // Processor output -> Loopers
@@ -25,21 +22,17 @@ Engine_Airports : CroneEngine {
         buf2 = Buffer.alloc(context.server, context.server.sampleRate * 120.0, 2);
         buf3 = Buffer.alloc(context.server, context.server.sampleRate * 120.0, 2);
         buf4 = Buffer.alloc(context.server, context.server.sampleRate * 120.0, 2);
-        dummy_buf = Buffer.alloc(context.server, 44100, 2);
 
         buffers = [buf1, buf2, buf3, buf4];
 
-        amp_bus_l = Bus.control(context.server);
-        amp_bus_r = Bus.control(context.server);
-        pos_bus = Bus.control(context.server, 4);
-        gr_bus = Bus.control(context.server);
-
+        // P0 #6: fuera dummy_buf (344 KB que nunca se usaba) y los 5 buses de
+        // control que se creaban y jamas se escribian ni leian
+        // (amp_bus_l/r, pos_bus, gr_bus, b_analysis).
         track_out_buses = { Bus.audio(context.server, 2) } ! 4;
 
         b_input_proc = Bus.audio(context.server, 2);
         b_reverb_send = Bus.audio(context.server, 2);
         b_reverb_return = Bus.audio(context.server, 2);
-        b_analysis = Bus.control(context.server, 4);
 
         context.server.sync;
 
@@ -56,22 +49,21 @@ Engine_Airports : CroneEngine {
              noise_amp=0, noise_type=0,
              global_lpf=20000, global_hpf=20|
 
-            var input, noise, noise_L, noise_R;
+            var input, noise;
             var proc_sig;
+            var n_pink, n_white, n_crackle, n_digi, n_lorenz, n_grit;
 
-            noise_L = Select.ar(noise_type, [
-                PinkNoise.ar, WhiteNoise.ar * 0.5, Crackle.ar(1.9),
-                Latch.ar(WhiteNoise.ar, Dust.ar(LFNoise1.kr(0.3).exprange(5, 50))) * 0.4,
-                LFNoise1.ar(500) * 0.7,
-                Dust2.ar(LFNoise1.kr(0.3).exprange(300, 2000)) * 0.9
-            ]);
-            noise_R = Select.ar(noise_type, [
-                PinkNoise.ar, WhiteNoise.ar * 0.5, Crackle.ar(1.9),
-                Latch.ar(WhiteNoise.ar, Dust.ar(LFNoise1.kr(0.3).exprange(5, 50))) * 0.4,
-                LFNoise1.ar(500) * 0.7,
-                Dust2.ar(LFNoise1.kr(0.3).exprange(300, 2000)) * 0.9
-            ]);
-            noise = [noise_L, noise_R] * noise_amp * 0.6;
+            // P2 #17: los 6 generadores se calculan UNA vez y se comparten
+            // entre L y R (antes se construian dos veces: 12 generadores).
+            n_pink = PinkNoise.ar;
+            n_white = WhiteNoise.ar * 0.5;
+            n_crackle = Crackle.ar(1.9);
+            n_digi = Latch.ar(WhiteNoise.ar, Dust.ar(LFNoise1.kr(0.3).exprange(5, 50))) * 0.4;
+            n_lorenz = LFNoise1.ar(500) * 0.7;
+            n_grit = Dust2.ar(LFNoise1.kr(0.3).exprange(300, 2000)) * 0.9;
+
+            noise = Select.ar(noise_type, [n_pink, n_white, n_crackle, n_digi, n_lorenz, n_grit]);
+            noise = [noise, noise] * noise_amp * 0.6;
             noise = LeakDC.ar(noise).tanh;
 
             input = In.ar(in_bus, 2);
@@ -144,7 +136,7 @@ Engine_Airports : CroneEngine {
             var master_out, main_mon_amp;
             var bf_freq, bf_mono, bf_highs;
             var driven_sig, master_glue, gr_sig;
-            var trig_visuals;
+            var trig_visuals, gr_trig, vis_trig;
             var trk1_in, trk2_in, trk3_in, trk4_in;
             var pre_rev_sig;
 
@@ -187,8 +179,8 @@ Engine_Airports : CroneEngine {
                 var b_idx, bus_idx;
                 var gate_rec, gate_play;
                 var rate_slew, brake_idx, brake_mod, lfo_mod, lfo_lag_time;
-                var deg_curve, flutter_mod, flutter, final_rate;
-                var organic_brake_hpf, flux_gain;
+                var flutter_mod, flutter, final_rate;
+                var organic_brake_hpf, flux_gain, flux_mod;
                 var loop_len_samps, start_pos, end_pos, ptr;
                 var play_sig, deg_lpf, deg_hpf, corrosion_am, loop_ero, loop_dust_trig, loop_dropout_env, loop_gain_loss;
                 var sat_drive;
@@ -216,7 +208,6 @@ Engine_Airports : CroneEngine {
                 rate_slew = Lag.kr(l_speed_arr[i], 0.07) * brake_mod * lfo_mod;
 
                 // DEGRADE flutter
-                deg_curve = l_deg_arr[i].pow(4.0);
                 flutter_mod = Select.kr(l_deg_arr[i] > 0.4, [
                     LinLin.kr(l_deg_arr[i], 0.0, 0.4, 0.0, 0.002),
                     Select.kr(l_deg_arr[i] > 0.6, [LinLin.kr(l_deg_arr[i], 0.4, 0.6, 0.002, 0.02), Select.kr(l_deg_arr[i] > 0.8, [LinLin.kr(l_deg_arr[i], 0.6, 0.8, 0.02, 0.04), LinLin.kr(l_deg_arr[i], 0.8, 1.0, 0.04, 0.08)])])
@@ -229,7 +220,8 @@ Engine_Airports : CroneEngine {
 
                 organic_brake_hpf = LinExp.kr(rate_slew.abs + 0.001, 0.001, 1.0, 250, 10);
                 organic_brake_hpf = Lag.kr(organic_brake_hpf, 0.1);
-                flux_gain = (rate_slew.abs * 5.0).clip(0, 1).pow(3);
+                flux_mod = (rate_slew.abs * 5.0).clip(0, 1);
+                flux_gain = flux_mod.squared * flux_mod;
 
                 loop_len_samps = l_length_arr[i].max(0.001) * SampleRate.ir;
                 start_pos = Lag.kr(l_start_arr[i], 0.1) * loop_len_samps;
@@ -242,7 +234,7 @@ Engine_Airports : CroneEngine {
                 gate_play_ar = K2A.ar(l_play_arr[i]);
                 rec_timer = Sweep.ar(gate_ar, gate_ar);
                 is_first_pass = (gate_ar > 0.5) * (gate_play_ar < 0.5);
-                ptr_norm = A2K.kr(ptr / loop_len_samps);
+                ptr_norm = A2K.kr(ptr * loop_len_samps.reciprocal);
                 neg_time = A2K.kr(rec_timer.neg);
                 pointers[i] = Select.kr(A2K.kr(is_first_pass), [ptr_norm, neg_time]);
 
@@ -288,7 +280,11 @@ Engine_Airports : CroneEngine {
                 safe_fb = Lag.kr(1.0 + (l_deg_arr[i] * 0.46), 0.1); //Feedback compensation (smoothed)
 
                 write_sig = (play_sig * l_dub_arr[i] * safe_fb) + (in_sig * l_rec_lvl_arr[i].dbamp * gate_rec);
-                BufWr.ar(write_sig, b_idx, ptr);
+                // P0 #1: blindaje de la escritura en la cinta. Un NaN/inf en la
+                // realimentacion contamina el buffer para siempre (se relee), y con
+                // overdub > 1.0 el lazo puede crecer: se limita a +-1.0 y se
+                // desinfecta justo antes de BufWr (en linea: 0 wireBufs extra).
+                BufWr.ar(Sanitize.ar(write_sig.clip(-1.0, 1.0)), b_idx, ptr);
 
                 output_sig = sig_out * gate_play;
 
@@ -341,16 +337,18 @@ Engine_Airports : CroneEngine {
 
             driven_sig = master_out * comp_drive.dbamp;
             master_glue = Compander.ar(driven_sig, driven_sig, comp_thresh.dbamp, 1.0, 1.0/comp_ratio, 0.01, 0.1);
-            gr_sig = (Peak.kr(driven_sig, Impulse.kr(20)) - Peak.kr(master_glue, Impulse.kr(20))).max(0);
+            gr_trig = Impulse.kr(20);
+            gr_sig = (Peak.kr(driven_sig, gr_trig) - Peak.kr(master_glue, gr_trig)).max(0);
 
             master_out = Limiter.ar(Balance2.ar(master_glue[0], master_glue[1], balance).tanh, limiter_ceil.dbamp) * main_mon_amp;
             Out.ar(out_bus, master_out);
 
             // Visuals
             trig_visuals = Impulse.kr(60);
+            vis_trig = Impulse.kr(30);
             SendReply.kr(trig_visuals, '/airports/visuals', [
-                Mix(LagUD.kr(Peak.kr(master_out[0], Impulse.kr(30)), 0, 0.1)),
-                Mix(LagUD.kr(Peak.kr(master_out[1], Impulse.kr(30)), 0, 0.1)),
+                Mix(LagUD.kr(Peak.kr(master_out[0], vis_trig), 0, 0.1)),
+                Mix(LagUD.kr(Peak.kr(master_out[1], vis_trig), 0, 0.1)),
                 Mix(LagUD.kr(gr_sig.sum, 0, 0.1)),
                 pointers[0], pointers[1], pointers[2], pointers[3]
             ].flat);
@@ -383,10 +381,10 @@ Engine_Airports : CroneEngine {
         this.addCommand("reverb_time", "f", { |msg| synth_rev.set(\reverb_time, msg[1]); });
         this.addCommand("reverb_damp", "f", { |msg| synth_rev.set(\reverb_damp, msg[1]); });
 
-        this.addCommand("l1_config", "ffffffffffff", { |msg| synth_loopers.set(\l1_rec, msg[1], \l1_play, msg[2], \l1_vol, msg[3], \l1_speed, msg[4], \l1_start, msg[5], \l1_end, msg[6], \l1_src, msg[7], \l1_dub, msg[8], \l1_deg, msg[9], \l1_brake, msg[10], \l1_rec_lvl, msg[11], \l1_length, msg[12]); });
-        this.addCommand("l2_config", "ffffffffffff", { |msg| synth_loopers.set(\l2_rec, msg[1], \l2_play, msg[2], \l2_vol, msg[3], \l2_speed, msg[4], \l2_start, msg[5], \l2_end, msg[6], \l2_src, msg[7], \l2_dub, msg[8], \l2_deg, msg[9], \l2_brake, msg[10], \l2_rec_lvl, msg[11], \l2_length, msg[12]); });
-        this.addCommand("l3_config", "ffffffffffff", { |msg| synth_loopers.set(\l3_rec, msg[1], \l3_play, msg[2], \l3_vol, msg[3], \l3_speed, msg[4], \l3_start, msg[5], \l3_end, msg[6], \l3_src, msg[7], \l3_dub, msg[8], \l3_deg, msg[9], \l3_brake, msg[10], \l3_rec_lvl, msg[11], \l3_length, msg[12]); });
-        this.addCommand("l4_config", "ffffffffffff", { |msg| synth_loopers.set(\l4_rec, msg[1], \l4_play, msg[2], \l4_vol, msg[3], \l4_speed, msg[4], \l4_start, msg[5], \l4_end, msg[6], \l4_src, msg[7], \l4_dub, msg[8], \l4_deg, msg[9], \l4_brake, msg[10], \l4_rec_lvl, msg[11], \l4_length, msg[12]); });
+        this.addCommand("l1_config", "fffffffffffffffff", { |msg| synth_loopers.set(\l1_rec, msg[1], \l1_play, msg[2], \l1_vol, msg[3], \l1_speed, msg[4], \l1_start, msg[5], \l1_end, msg[6], \l1_src, msg[7], \l1_dub, msg[8], \l1_deg, msg[9], \l1_brake, msg[10], \l1_rec_lvl, msg[11], \l1_length, msg[12], \l1_low, msg[13], \l1_high, msg[14], \l1_filter, msg[15], \l1_pan, msg[16], \l1_width, msg[17]); });
+        this.addCommand("l2_config", "fffffffffffffffff", { |msg| synth_loopers.set(\l2_rec, msg[1], \l2_play, msg[2], \l2_vol, msg[3], \l2_speed, msg[4], \l2_start, msg[5], \l2_end, msg[6], \l2_src, msg[7], \l2_dub, msg[8], \l2_deg, msg[9], \l2_brake, msg[10], \l2_rec_lvl, msg[11], \l2_length, msg[12], \l2_low, msg[13], \l2_high, msg[14], \l2_filter, msg[15], \l2_pan, msg[16], \l2_width, msg[17]); });
+        this.addCommand("l3_config", "fffffffffffffffff", { |msg| synth_loopers.set(\l3_rec, msg[1], \l3_play, msg[2], \l3_vol, msg[3], \l3_speed, msg[4], \l3_start, msg[5], \l3_end, msg[6], \l3_src, msg[7], \l3_dub, msg[8], \l3_deg, msg[9], \l3_brake, msg[10], \l3_rec_lvl, msg[11], \l3_length, msg[12], \l3_low, msg[13], \l3_high, msg[14], \l3_filter, msg[15], \l3_pan, msg[16], \l3_width, msg[17]); });
+        this.addCommand("l4_config", "fffffffffffffffff", { |msg| synth_loopers.set(\l4_rec, msg[1], \l4_play, msg[2], \l4_vol, msg[3], \l4_speed, msg[4], \l4_start, msg[5], \l4_end, msg[6], \l4_src, msg[7], \l4_dub, msg[8], \l4_deg, msg[9], \l4_brake, msg[10], \l4_rec_lvl, msg[11], \l4_length, msg[12], \l4_low, msg[13], \l4_high, msg[14], \l4_filter, msg[15], \l4_pan, msg[16], \l4_width, msg[17]); });
 
         this.addCommand("l1_seek", "f", { |msg| synth_loopers.set(\l1_seek_pos, msg[1], \t_l1_seek_trig, 1); });
         this.addCommand("l2_seek", "f", { |msg| synth_loopers.set(\l2_seek_pos, msg[1], \t_l2_seek_trig, 1); });
@@ -437,10 +435,8 @@ Engine_Airports : CroneEngine {
     free {
         osc_bridge.free;
         synth_proc.free; synth_loopers.free; synth_rev.free;
-        amp_bus_l.free; amp_bus_r.free;
-        gr_bus.free;
         track_out_buses.do(_.free);
-        buf1.free; buf2.free; buf3.free; buf4.free; dummy_buf.free;
-        b_input_proc.free; b_reverb_send.free; b_reverb_return.free; b_analysis.free;
+        buf1.free; buf2.free; buf3.free; buf4.free;
+        b_input_proc.free; b_reverb_send.free; b_reverb_return.free;
     }
 }

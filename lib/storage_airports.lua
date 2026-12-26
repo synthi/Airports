@@ -29,8 +29,29 @@ function Storage.save_data(state, pset_id)
    
    local filename = _path.data .. "Airports/" .. pset_id .. ".data"
    
+   -- P0 #3: se empaquetan solo los campos persistentes de cada pista (antes se
+   -- volcaba state.tracks entero, con basura de ejecucion como fade_clock o
+   -- rnd_morph_src/targets que no deben guardarse)
+   local tracks_out = {}
+   for i=1, 4 do
+      local t = state.tracks[i]
+      tracks_out[i] = {
+         vol = t.vol, speed = t.speed, rec_len = t.rec_len,
+         loop_start = t.loop_start, loop_end = t.loop_end,
+         overdub = t.overdub, wow_macro = t.wow_macro, src_sel = t.src_sel,
+         rec_level = t.rec_level, brake_amt = t.brake_amt,
+         l_low = t.l_low, l_high = t.l_high, l_filter = t.l_filter,
+         l_pan = t.l_pan, l_width = t.l_width,
+         jump_rate = t.jump_rate, jump_div = t.jump_div,
+         jump_sync = t.jump_sync, jump_rnd_lpos = t.jump_rnd_lpos,
+         rnd_speed = t.rnd_speed, rnd_deg = t.rnd_deg, rnd_loop = t.rnd_loop,
+         rnd_eq = t.rnd_eq, rnd_vol = t.rnd_vol,
+         fade_out = t.fade_out, state = t.state, file_path = t.file_path
+      }
+   end
+   
    local pack = {
-      tracks = state.tracks,
+      tracks = tracks_out,
       presets_data = state.presets_data,
       presets_status = state.presets_status,
       preset_selected = state.preset_selected,
@@ -41,7 +62,19 @@ function Storage.save_data(state, pset_id)
       warp_target = state.warp_target
    }
    
-   tab.save(pack, filename)
+   -- P0 #3: escritura atomica (.tmp + rename). Un corte a mitad dejaba el .data
+   -- truncado y la carga siguiente reventaba en tab.load.
+   local tmp = filename .. ".tmp"
+   local err = tab.save(pack, tmp)
+   if err then
+      print("Airports: ERROR guardando " .. tostring(err))
+      return
+   end
+   local ok = os.rename(tmp, filename)
+   if not ok then
+      print("Airports: ERROR renombrando " .. tmp)
+      return
+   end
    print("Airports: Saved PSET " .. pset_id)
 end
 
@@ -50,8 +83,10 @@ function Storage.load_data(state, pset_id)
    local filename = _path.data .. "Airports/" .. pset_id .. ".data"
    
    if util.file_exists(filename) then
-      local pack = tab.load(filename)
-      if pack then
+      -- P0 #3: tab.load puede reventar con un .data corrupto; nunca debe tumbar
+      -- la carga de la sesion
+      local ok, pack = pcall(tab.load, filename)
+      if ok and type(pack) == "table" then
          -- Sanitize presets data
          if pack.presets_data then
             for i=1, 4 do
