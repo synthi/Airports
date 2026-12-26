@@ -731,11 +731,13 @@ function init()
   params.action_read = function(filename, silent, number) Storage.load_data(state, number) end
   
   -- Metros
-  -- P1 #8: 1/30 (el OLED se refresca a ~24-30 Hz de verdad; a 1/60 se gastaba
-  -- la mitad del trabajo de Lua en fotogramas que nunca llegaban a la pantalla)
-  -- y el morphing pasa a este metro (antes tenia uno propio a 20 Hz).
+  -- 60 fps (pedido expreso del autor: la tasa de refresco no se recorta nunca).
+  -- Las optimizaciones zero-alloc del bloque P1 (LUT del goniometro, textos e
+  -- ids cacheados, un solo clear/update por fotograma) dejan el coste de 60 fps
+  -- por debajo del que tenia 30 fps antes de P1. El morphing va en este mismo
+  -- metro (es por tiempo real: util.time(), no por tick).
   local screen_timer = metro.init()
-  screen_timer.time = 1/30
+  screen_timer.time = 1/60
   screen_timer.event = function()
     if state.preset_morph_active then update_morph() end
     redraw()
