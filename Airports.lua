@@ -22,6 +22,11 @@ local NOISE_NAMES = {"Pink", "White", "Crackle", "DigiRain", "Lorenz", "Grit"}
 
 state = Globals.new()
 
+-- P1 #15 (parcial): scope_zoom cacheado. Antes se hacia params:get("scope_zoom")
+-- en CADA mensaje /airports/visuals (60 por segundo). Lo mantiene al dia la
+-- accion del propio parametro.
+local scope_zoom = 4
+
 -- Helpers
 local function update_str(id)
     if params:lookup_param(id) then
@@ -85,7 +90,7 @@ function osc.event(path, args, from)
         
         -- Goniameter
         local h = state.heads.gonio
-        local zoom = params:get("scope_zoom") or 4
+        local zoom = scope_zoom
         state.gonio_history[h].s = util.clamp((args[1]+args[2])*0.5 * zoom * 40, 0, 22)
         state.gonio_history[h].w = util.clamp(math.abs(args[1]-args[2])*0.5 * zoom * 80, 0, 20)
         state.heads.gonio = (h % state.GONIO_LEN) + 1
@@ -309,7 +314,7 @@ function key(n, z)
      if n == 2 and z == 1 then
         -- K2: Load tape
         state.file_selector_active = true
-        fileselect.enter("/home/we/dust/audio/", function(file)
+        fileselect.enter(_path.audio, function(file)
            state.file_selector_active = false
            if file ~= "cancel" then Loopers.load_file(state.tape_library_sel, file, state) end
         end)
@@ -380,7 +385,8 @@ function rec_play_tick_tape(slot)
     while true do
       local r = state.seq_slots[slot]
       -- Play back during Playing(2) and Overdub(4)
-      if r.state ~= 2 and r.state ~= 4 then clock.sleep(0.1)
+      -- P1 #12: en reposo duerme 0.2 s (antes 0.1): 4 corrutinas -> 20 despertares/s
+      if r.state ~= 2 and r.state ~= 4 then clock.sleep(0.2)
       else
          local event = r.data[r.step]
          if event then
@@ -587,8 +593,10 @@ end
 -- ============================================================
 function jump_hold_tick()
   while true do
+    local any_held = false
     for i=1, 4 do
       if state.tracks[i].jump_held then
+        any_held = true
         local now = util.time()
         local elapsed = now - state.tracks[i].jump_hold_start
         if elapsed > 0.2 then  -- Initial delay before continuous jump
@@ -600,7 +608,8 @@ function jump_hold_tick()
         end
       end
     end
-    clock.sleep(0.02)
+    -- P1 #12: sin ningun JUMP pulsado se duerme 12 veces menos (50 -> 4/s)
+    clock.sleep(any_held and 0.02 or 0.25)
   end
 end
 
@@ -626,7 +635,7 @@ function init()
   params:add{type = "control", id = "preset_morph", name = "Preset Morph", controlspec = controlspec.new(0.01, 30.0, 'exp', 0.01, 2.0, "s"), formatter = fmt_sec}
   params:add{type = "option", id = "load_behavior", name = "Load Behavior", options = {"Stop", "Play"}, default = 1}
   params:add{type = "option", id = "load_behavior_audio", name = "Load: Audio", options = {"Stop", "Play"}, default = 1}
-  params:add{type = "control", id = "scope_zoom", name = "Scope Zoom", controlspec = controlspec.new(1, 10, 'lin', 0.1, 4)}
+  params:add{type = "control", id = "scope_zoom", name = "Scope Zoom", controlspec = controlspec.new(1, 10, 'lin', 0.1, 4), action = function(x) scope_zoom = x end}
   
   params:add_group("INPUT", 3)
   params:add{type = "control", id = "input_amp", name = "Input Level", controlspec = controlspec.new(0, 2, 'lin', 0.001, 1.0), formatter = fmt_percent, action = function(x) set_p("input_amp", x) end}
@@ -722,22 +731,23 @@ function init()
   params.action_read = function(filename, silent, number) Storage.load_data(state, number) end
   
   -- Metros
+  -- 60 fps (pedido expreso del autor: la tasa de refresco no se recorta nunca).
+  -- Las optimizaciones zero-alloc del bloque P1 (LUT del goniometro, textos e
+  -- ids cacheados, un solo clear/update por fotograma) dejan el coste de 60 fps
+  -- por debajo del que tenia 30 fps antes de P1. El morphing va en este mismo
+  -- metro (es por tiempo real: util.time(), no por tick).
   local screen_timer = metro.init()
   screen_timer.time = 1/60
-  screen_timer.event = function() redraw() end
+  screen_timer.event = function()
+    if state.preset_morph_active then update_morph() end
+    redraw()
+  end
   screen_timer:start()
   
   local grid_timer = metro.init()
   grid_timer.time = 1/30
   grid_timer.event = function() Grid.redraw(state) end
   grid_timer:start()
-  
-  local update_timer = metro.init()
-  update_timer.time = 0.05
-  update_timer.event = function()
-    update_morph()
-  end
-  update_timer:start()
   
   -- Jump hold clock
   clock.run(jump_hold_tick)

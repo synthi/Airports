@@ -36,7 +36,10 @@ end
 
 local function led_buf(x, y, val)
    if x >=1 and x <=16 and y >=1 and y <=8 then
-      next_frame[x][y] = math.floor(val)
+      -- P1: el protocolo monome solo admite 0..15 (guarda de una linea)
+      local v = math.floor(val)
+      if v < 0 then v = 0 elseif v > MAX_BRIGHT then v = MAX_BRIGHT end
+      next_frame[x][y] = v
    end
 end
 
@@ -271,8 +274,17 @@ local function draw_row8(state)
   end
 end
 
+-- ultimo dispositivo visto por redraw: si cambia (reconexion del grid) hay que
+-- reenviar TODOS los LEDs, porque el core pone vports[i].device = nil y luego
+-- lo vuelve a poner (core/grid.lua) y la cache de LEDs se quedaria obsoleta.
+local last_device = nil
+
 function Grid.redraw(state)
-  if not g or not g.device then return end
+  if not g or not g.device then last_device = nil; return end
+  if last_device ~= g.device then
+     for x=1, 16 do for y=1, 8 do state.grid_cache[x][y] = -1 end end
+     last_device = g.device
+  end
   for x=1, 16 do for y=1, 8 do next_frame[x][y] = 0 end end
   
   if not state.loaded then return end
@@ -297,6 +309,23 @@ function Grid.redraw(state)
   g:refresh()
 end
 
+-- Insercion ordenada por dt sin table.sort ni closure nueva por evento.
+-- P1: antes cada pulsacion hacia table.insert + table.sort con closure nueva
+-- (O(n log n) sobre un array que puede tener miles de eventos).
+local function insert_event(data, ev)
+   local n = #data
+   if n == 0 or data[n].dt <= ev.dt then
+      data[n + 1] = ev   -- caso comun: va al final
+      return
+   end
+   local lo, hi = 1, n
+   while lo < hi do
+      local mid = math.floor((lo + hi) / 2)
+      if data[mid].dt <= ev.dt then lo = mid + 1 else hi = mid end
+   end
+   table.insert(data, lo, ev)
+end
+
 -- Record events for sequencers: record in Recording (1) and Playing/Overdub (4) states
 local function record_event(state, x, y, z)
   for i=1, 4 do
@@ -310,8 +339,7 @@ local function record_event(state, x, y, z)
        else
           dt = (now - (r.start_time or now)) % (r.duration or 1)
        end
-       table.insert(r.data, {dt=dt, x=x, y=y, z=z, tid=state.track_sel})
-       table.sort(r.data, function(a,b) return a.dt < b.dt end)
+       insert_event(r.data, {dt=dt, x=x, y=y, z=z, tid=state.track_sel})
     end
   end
 end

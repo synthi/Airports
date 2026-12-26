@@ -54,11 +54,16 @@ function Loopers.refresh(t_idx, state)
   
   local length = params:get("l"..t_idx.."_length")
   
+   -- P1 #13: UNA sola llamada OSC. l*_config lleva ahora tambien low/high/
+   -- filter/pan/width (17 args), y se quitan los duplicados que ya iban dentro
+   -- (speed, rec_lvl, brake): antes 9 mensajes por refresh, ahora 1.
    local args = {
        f(gate_rec), f(gate_play), f(t.vol or 0.833), f(t.speed or 1.0),
        f(sc_start), f(sc_end), f(t.src_sel), f(send_dub),
        f(t.wow_macro), f(t.brake_amt or 0), f(t.rec_level or -3.0),
-       f(length)
+       f(length),
+       f(t.l_low or 0), f(t.l_high or 0), f(t.l_filter or 0.5),
+       f(t.l_pan or 0), f(t.l_width or 1)
    }
 
   if t_idx == 1 then engine.l1_config(table.unpack(args))
@@ -66,15 +71,6 @@ function Loopers.refresh(t_idx, state)
   elseif t_idx == 3 then engine.l3_config(table.unpack(args))
   elseif t_idx == 4 then engine.l4_config(table.unpack(args))
   end
-  
-  engine.l_low(t_idx, t.l_low or 0)
-  engine.l_high(t_idx, t.l_high or 0)
-  engine.l_filter(t_idx, t.l_filter or 0.5)
-  engine.l_pan(t_idx, t.l_pan or 0)
-  engine.l_width(t_idx, t.l_width or 1)
-  engine.l_rec_lvl(t_idx, t.rec_level or -3.0)
-  engine.l_brake(t_idx, t.brake_amt or 0)
-  engine.l_speed(t_idx, t.speed or 1.0)
 end
 
 function Loopers.set_speed_slew(idx, target_speed, slew_time, state, start_val_override)
@@ -87,6 +83,7 @@ function Loopers.set_speed_slew(idx, target_speed, slew_time, state, start_val_o
    clock.run(function()
       local start_speed = start_val_override or t.speed
       local start_time = util.time()
+      local last_sent = nil
       while true do
          local now = util.time()
          local elapsed = now - start_time
@@ -97,8 +94,14 @@ function Loopers.set_speed_slew(idx, target_speed, slew_time, state, start_val_o
             break
          end
          t.speed = start_speed + ((target_speed - start_speed) * progress)
-         Loopers.refresh(idx, state)
-         clock.sleep(0.02)
+         -- P1 #14: slew a 20 Hz y sin reenviar si el valor no cambio a la
+         -- precision del control (0.002): antes 50 refresh/s, ahora ~20 como tope
+         local q = math.floor(t.speed * 500 + 0.5) / 500
+         if q ~= last_sent then
+            last_sent = q
+            Loopers.refresh(idx, state)
+         end
+         clock.sleep(0.05)
       end
    end)
 end
